@@ -1,174 +1,164 @@
-# DevServer Sentinel
-
-A small utility script for Linux developers who constantly lose track of
-running dev servers.
+# DevPorts --- Developer Port Scanner & Killer
 
 ## Why This Exists
 
-If you develop on Linux long enough, you've probably experienced this:
+Modern development environments frequently leave ports occupied after
+crashes, failed Docker runs, backend restarts, or improperly terminated
+dev servers. Common frameworks like Node, Vite, Flask, FastAPI, React,
+Angular, Postgres, Redis, and others typically use predictable ports.
 
--   A dev server starts in a terminal and the terminal disappears
--   A process crashes but leaves the port bound
--   A backgrounded server keeps running and blocks your next run
--   You try to start your app and get "address already in use"
--   You have no idea where the original process came from
+Instead of manually running:
 
-This tool exists because I kept hitting that exact wall.
+-   `lsof -i :PORT`
+-   `ss -ltnp`
+-   `kill -9 PID`
 
-DevServer Sentinel helps you: - Detect processes using specific ports -
-Identify orphaned dev servers - Cleanly terminate them - Regain control
-of your development environment
+This utility provides a fast interactive interface to:
 
-It solves the "what is still running on this port?" problem quickly and
-reliably.
+-   Scan common developer ports
+-   See what is currently running
+-   Kill specific processes
+-   Kill all matching processes at once
+-   Rescan instantly
+
+It removes friction from everyday development workflows.
 
 ------------------------------------------------------------------------
 
-## Features
+## What It Does
 
--   Detect processes bound t~o specific ports
--   Show process details (PI~D, command, user)
--   Optionally terminate the process
--   Designed specifically for Linux development workflows
--   Lightweight and fast
--   Minimal dependencies
+-   Scans a predefined list of common development ports
+-   Shows:
+    -   Port number
+    -   PID
+    -   User
+    -   Command
+-   Provides a numbered interactive menu
+-   Attempts graceful shutdown (SIGTERM) first
+-   Falls back to SIGKILL (-9) if needed
+-   Uses `ss` and `lsof` for reliable detection
 
 ------------------------------------------------------------------------
 
 ## Installation
 
-### Clone the repository
+1.  Create a bin directory (if needed):
 
 ``` bash
-git clone https://github.com/yourusername/devserver-sentinel.git
-cd devserver-sentinel
+mkdir -p ~/bin
 ```
 
-### Make the script executable
+2.  Save the script as:
 
 ``` bash
-chmod +x devserver_sentinel.py
+~/bin/devports
 ```
 
-Optional: move it somewhere in your PATH:
+3.  Make it executable:
 
 ``` bash
-sudo mv devserver_sentinel.py /usr/local/bin/devsentinel
+chmod +x ~/bin/devports
 ```
 
-------------------------------------------------------------------------
-
-## Requirements
-
--   Linux
--   Python 3.8+
--   Standard system tools (lsof, ss, or netstat depending on
-    implementation)
-
-Install lsof if needed:
-
-Fedora:
+4.  Ensure `~/bin` is in your PATH:
 
 ``` bash
-sudo dnf install lsof
+echo $PATH
 ```
 
-Debian/Ubuntu:
+If not present, add it:
 
 ``` bash
-sudo apt install lsof
+echo 'export PATH="$HOME/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
 ```
 
 ------------------------------------------------------------------------
 
 ## Usage
 
-### Check a specific port
+Run:
 
 ``` bash
-python devserver_sentinel.py 3000
+devports
 ```
 
-If installed globally:
+If PATH is not configured:
 
 ``` bash
-devsentinel 3000
+~/bin/devports
 ```
 
-Example output:
+------------------------------------------------------------------------
 
-    Port 3000 is in use
-    PID: 18422
-    User: fox
-    Command: node webpack-dev-server
+## Menu Options
+
+-   `number` → Kill that specific process
+-   `a` → Kill all listed processes
+-   `r` → Rescan ports
+-   `q` → Quit
 
 ------------------------------------------------------------------------
 
-### Kill the process using a port
+## Default Ports Scanned
 
-``` bash
-python devserver_sentinel.py 3000 --kill
-```
+The script scans common development ports including:
 
-This will: 
-- Identify the process using the port 
-- Confirm before terminating 
-- Gracefully shut it down
+-   3000--3009 (React / Vite / Node)
+-   4000
+-   4173
+-   4200 (Angular)
+-   5000--5001 (Flask / FastAPI)
+-   5173--5179 (Vite)
+-   5432--5433 (Postgres)
+-   6379 (Redis)
+-   8000--8005 (Python dev servers)
+-   8080--8085 (Generic dev / Docker)
+-   9000--9001
+-   9229 (Node debugger)
+-   27017 (MongoDB)
 
-------------------------------------------------------------------------
-
-## Typical Workflow
-
-You try to start your dev server:
-
-``` bash
-npm run dev
-```
-
-It fails with:
-
-    Error: Address already in use
-
-Instead of hunting through terminals:
-
-``` bash
-devsentinel 3000 --kill
-```
-
-Problem solved in seconds.
+You can modify the `PORTS=(...)` array inside the script to customize.
 
 ------------------------------------------------------------------------
 
-## Why Not Just Use lsof?
+## Why Not Just Use `kill -9`?
 
-You absolutely can.
+While `kill -9` works, it forces immediate termination without cleanup.
+This script attempts a graceful shutdown first, then escalates only if
+required.
 
-This tool wraps the workflow into something repeatable and safer: -
-Cleaner output - Safer kill flow - No memorizing flags - Faster
-recovery - Easily extendable
-
-------------------------------------------------------------------------
-
-## Future Improvements
-
--   Interactive TUI mode
--   Auto-detect common frameworks (Vite, Webpack, Flask, Uvicorn)
--   Background monitoring mode
--   Systemd integration
--   Port history tracking
--   Optional auto-kill on restart
+This reduces: - Corrupted temporary files - Dirty database shutdowns -
+Port reuse issues - Unflushed logs
 
 ------------------------------------------------------------------------
 
-## License
+## Dependencies
 
-MIT
+-   `ss` (iproute2)
+-   `lsof`
+-   `bash`
+
+Most Linux distributions include these by default.
 
 ------------------------------------------------------------------------
 
-## Final Note
+## Ideal Use Case
 
-This is a simple tool solving a real annoyance in Linux development.
+-   Active backend/frontend development
+-   Docker workflows
+-   Local database servers
+-   Rapid testing environments
+-   When ports get "stuck"
 
-If you've ever stared at "port already in use" and had no idea why;
-this is for you.
+------------------------------------------------------------------------
+
+## Philosophy
+
+Development should be frictionless.
+
+If a port is blocking your flow, you shouldn't have to hunt for it
+manually.
+
+This tool keeps you focused on building instead of debugging process
+state.
