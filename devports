@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Common dev ports (edit with your common dev ports)
+PORTS=(
+  3000 3001 3002 3003 3004 3005 3006 3007 3008 3009
+  4000 4173 4200 5000 5001 5173 5174 5175 5176 5177 5178 5179
+  5432 5433 5500
+  6379
+  8000 8001 8002 8003 8004 8005 8080 8081 8082 8083 8084 8085
+  9000 9001 9229
+  27017
+)
+
+need_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+if ! need_cmd ss; then
+  echo "Error: 'ss' not found. Install iproute2." >&2
+  exit 1
+fi
+
+if ! need_cmd lsof; then
+  echo "Error: 'lsof' not found. Install lsof." >&2
+  exit 1
+fi
+
+# Global arrays for menu mapping
+declare -a ITEM_PORT=()
+declare -a ITEM_PID=()
+declare -a ITEM_USER=()
+declare -a ITEM_CMD=()
+
+# Produce a unique list of listening sockets (tcp only) for our PORTS
+scan_ports() {
+  ITEM_PORT=()
+  ITEM_PID=()
+  ITEM_USER=()
+  ITEM_CMD=()
+
+  # Use ss for fast detection of LISTEN sockets with pid/program
+  # Then filter by ports list, then enrich with lsof for user/command.
+  local ss_out
+  ss_out="$(ss -H -ltnp 2>/dev/null || true)"
+
+  # Build a regex like: :(3000|3001|...)
+  local port_re
+  port_re=":($(IFS='|'; echo "${PORTS[*]}"))[[:space:]]"
+
+  # Grab lines where local address ends with one of our ports
+  # Example ss line fields:
+  # LISTEN 0 4096 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=12345,fd=20))
+  local matches
+  matches="$(echo "$ss_out" | grep -E "$port_re" || true)"
+
+  # Parse out port + pid (best effort)
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+
+    # Extract the local address:port token (4th field typically)
+    # We'll just regex for :PORT
+    local port
+    port="$(echo "$line" | grep -oE ":[0-9]{2,5}" | head -n1 | tr -d ':')"
+
+    # Extract pid=#### if present
+    local pid
+    pid="$(echo "$line" | grep -oE "pid=[0-9]+" | head -n1 | cut -d= -f2 || true)"
+
+    # If pid isn't in ss output, try lsof by port to get it
+    if [[ -z "${pid:-}" ]]; then
+      pid="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -n1 || true)"
+    fi
+
+    # Enrich details with lsof (user + command)
+    local user cmd
+    user="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2{print $3}' || true)"
+    cmd="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2{print $1" "$2}' || true)"
+
+    # Only keep if we have a PID
+    if [[ -n "${pid:-}" ]]; then
+      ITEM_PORT+=("$port")
+      ITEM_PID+=("$pid")
+      ITEM_USER+=("${user:-?}")
+      ITEM_CMD+=("${cmd:-?}")
+    fi
+  done <<< "$matches"
+
+  # Deduplicate entries by PID+PORT (in case multiple lines)
+  if ((${#ITEM_PID[@]} > 1)); then
+    local -A seen=()
+    local -a nPORT=() nPID=() nUSER=() nCMD=()
+    for i in "${!ITEM_PID[@]}"; do
+      local key="${ITEM_PID[$i]}:${ITEM_PORT[$i]}"
+      [[ -n "${seen[$key]:-}" ]] && continue
+      seen[$key]=1
+      nPORT+=("${ITEM_PORT[$i]}")
+      nPID+=("${ITEM_PID[$i]}")
+      nUSER+=("${ITEM_USER[$i]}")
+      nCMD+=("${ITEM_CMD[$i]}")
+    done
+    ITEM_PORT=("${nPORT[@]}")
+    ITEM_PID=("${nPID[@]}")
+    ITEM_USER=("${nUSER[@]}")
+    ITEM_CMD=("${nCMD[@]}")
+  fi
+}
+
+print_header() {
+  echo
+  echo "Dev Ports Scanner"
+  echo "-----------------"
+  echo "Ports scanned: ${#PORTS[@]}  |  Matches: ${#ITEM_PID[@]}"
+  echo
+}
+
+print_menu() {
+  if ((${#ITEM_PID[@]} == 0)); then
+    echo "No matching LISTEN sockets found on common dev ports."
+    echo
+  else
+    printf "%-4s %-7s %-8s %-8s %s\n" "No." "PORT" "PID" "USER" "COMMAND"
+    printf "%-4s %-7s %-8s %-8s %s\n" "---" "----" "---" "----" "-------"
+    for i in "${!ITEM_PID[@]}"; do
+      printf "%-4s %-7s %-8s %-8s %s\n" \
+        "$((i+1))" "${ITEM_PORT[$i]}" "${ITEM_PID[$i]}" "${ITEM_USER[$i]}" "${ITEM_CMD[$i]}"
+    done
+    echo
+  fi
+
+  echo "Options:"
+  echo "  [number]  Kill that process"
+  echo "  a         Kill ALL listed processes"
+  echo "  r         Rescan"
+  echo "  q         Quit"
+  echo
+}
+
+kill_one() {
+  local idx="$1"
+  local port="${ITEM_PORT[$idx]}"
+  local pid="${ITEM_PID[$idx]}"
+  local user="${ITEM_USER[$idx]}"
+  local me
+  me="$(id -un)"
+
+  echo
+  echo "Target: port=$port pid=$pid user=$user cmd='${ITEM_CMD[$idx]}'"
+
+  # Try graceful first
+  if [[ "$user" == "$me" ]]; then
+    kill -TERM "$pid" 2>/dev/null || true
+  else
+    sudo kill -TERM "$pid" 2>/dev/null || true
+  fi
+
+  sleep 0.3
+
+  # If still alive, offer hard kill automatically
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "PID $pid still alive; sending SIGKILL..."
+    if [[ "$user" == "$me" ]]; then
+      kill -KILL "$pid" 2>/dev/null || true
+    else
+      sudo kill -KILL "$pid" 2>/dev/null || true
+    fi
+  else
+    echo "Killed."
+  fi
+  echo
+}
+
+kill_all() {
+  if ((${#ITEM_PID[@]} == 0)); then
+    echo "Nothing to kill."
+    return
+  fi
+
+  # Dedup by PID so we don't spam kill the same process
+  local -A pids=()
+  for pid in "${ITEM_PID[@]}"; do pids["$pid"]=1; done
+
+  echo
+  echo "Killing all listed processes: ${!pids[*]}"
+  echo
+
+  for pid in "${!pids[@]}"; do
+    local owner
+    owner="$(ps -o user= -p "$pid" 2>/dev/null | awk '{print $1}' || true)"
+    local me
+    me="$(id -un)"
+
+    if [[ -z "$owner" ]]; then
+      continue
+    fi
+
+    echo "-> PID $pid (user=$owner)"
+    if [[ "$owner" == "$me" ]]; then
+      kill -TERM "$pid" 2>/dev/null || true
+    else
+      sudo kill -TERM "$pid" 2>/dev/null || true
+    fi
+  done
+
+  sleep 0.4
+
+  for pid in "${!pids[@]}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      local owner
+      owner="$(ps -o user= -p "$pid" 2>/dev/null | awk '{print $1}' || true)"
+      local me
+      me="$(id -un)"
+      echo "-> PID $pid still alive; SIGKILL"
+      if [[ "$owner" == "$me" ]]; then
+        kill -KILL "$pid" 2>/dev/null || true
+      else
+        sudo kill -KILL "$pid" 2>/dev/null || true
+      fi
+    fi
+  done
+
+  echo
+}
+
+main() {
+  while true; do
+    scan_ports
+    print_header
+    print_menu
+
+    read -r -p "Choice: " choice
+
+    case "${choice,,}" in
+      q) exit 0 ;;
+      r) continue ;;
+      a)
+        kill_all
+        continue
+        ;;
+      *)
+        if [[ "$choice" =~ ^[0-9]+$ ]]; then
+          local n=$((choice - 1))
+          if (( n < 0 || n >= ${#ITEM_PID[@]} )); then
+            echo "Invalid selection."
+            continue
+          fi
+          kill_one "$n"
+        else
+          echo "Unknown option."
+        fi
+        ;;
+    esac
+  done
+}
+
+main "$@"
